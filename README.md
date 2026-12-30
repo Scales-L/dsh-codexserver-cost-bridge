@@ -1,14 +1,16 @@
-# codex-cost-bridge（Codex 费用桥接）
+# dsh-cost-bridge（Codex 费用桥接）
 
-`codex-cost-bridge` 是 DeepSeek Harness（下称 DSH）的插件，由宿主侧模块与一个 web 客户端页签组成。它读取 Codex App Server 插件写入 DSH 会话投影的原生 token 用量，按 `dsh-cost-meter` 的计价配置换算为费用，并输出到三个位置：
+`dsh-cost-bridge` 是 DeepSeek Harness（下称 DSH）的插件，由宿主侧模块与一个 web 客户端页签组成。它读取 Codex App Server 插件写入 DSH 会话投影的原生 token 用量，按 `dsh-cost-meter` 的计价配置换算为费用，并输出到三个位置：
 
 | 输出 | 可见位置 | 统计范围 |
 | --- | --- | --- |
 | 外部用量快照 `external_usage.json` | dsh-cost-meter 的「设置 → 费用 → 概览 → 外部用量」与「DSH + 外部合计」卡片 | 全局，按本地自然日 |
-| 「Codex 用量」会话页签 | 会话顶部标签栏，位于「费用」旁 | 单个对话 |
+| 「Codex 用量」会话页签 | 会话顶部标签栏（标签栏放不下时收在「… → 更多会话视图」菜单中） | 单个对话 |
 | `codex` 余额服务商 | dsh-pet 桌宠气泡（今日 / 本月 / 累计三页） | 全局 |
 
 插件不修改 `dsh-cost-meter`、`dsh-pet` 或 DSH 自身账本，不发起网络请求，也不产生模型调用费用。所有金额均为根据本机配置得到的本地估算值。
+
+> 包名与 GitHub 仓库名为 `dsh-cost-bridge`；状态目录 `storages/codex-cost-bridge`、日志前缀 `[codex-cost-bridge]` 与客户端注册 id `codex-cost-bridge-usage` 沿用早期名称，保持不变以免破坏既有数据。
 
 ## 背景
 
@@ -59,9 +61,10 @@
   - 按本地日期的明细表：日期、批次、未缓存输入、缓存读取、缓存写入、输出、费用；
   - 无归属数据与读取失败时的说明和重试入口。
 - 数据来自 `state.json`（v2）中的会话日桶。客户端每 15 秒请求同源接口 `GET /codex-cost-bridge/session?id=<DSH 会话 ID>`（也接受 `session` 参数；ID 长度 1–200，仅允许 `[A-Za-z0-9_.:-]`）。每次请求会触发一次同步；同步失败时返回上一次状态。
-- 接口注册在 DSH 的 `webServer`（exact path）。由于路由自身不带访问控制，每条请求先调用 `connection.requestRejection` 完成 Host / Origin / 浏览器凭据校验；`connection` 服务不可用时按失败关闭处理并返回 503。仅接受 `GET` 与 `HEAD`，其它方法返回 405。
-- 统计口径：只统计本对话中 Codex App Server 的原生调用。DSH 自身的调用由「费用」页签显示，二者口径分开、互不重复。升级到 1.2.0 之前产生的用量已写入全局日桶，缺少会话维度，不会回溯拆分；升级后新产生的批次按投影中的 `dshSessionId`（或投影文件主键）归属到对应会话。仅使用 DSH 自身模型（非 Codex 提供方）的对话不会出现在此页签。
-- 状态升级：`state.json` v1 会就地升级为 v2，原有水位与全局日桶保留，会话日桶从空开始。
+- 接口注册在 DSH 的 `webServer`（exact path，`auth: 'required'`），由宿主校验浏览器 Peer 凭据，处理器再次确认 Peer 为本地 owner；非 owner 请求返回 403，未携带凭据的请求由宿主拒绝。仅接受 `GET` 与 `HEAD`，其它方法返回 405；缺失或非法 `id` 返回 400。
+- 统计口径：只统计本对话中 Codex App Server 的原生调用。DSH 自身的调用由「费用」页签显示，二者口径分开、互不重复。新批次按投影中的 `dshSessionId`（或投影文件主键）归属到对应会话。仅使用 DSH 自身模型（非 Codex 提供方）的对话不会出现在此页签。
+- 历史回填：当状态从 v1 升级到 v2，或某个已导入会话缺少会话日桶时，插件读取 DSH 会话事件日志 `%DSH_HOME%\sessions\<工作区>\<会话 ID>\session.v4.jsonl.zstd`（也支持明文 `.jsonl`），从 `plugin:tavlo-codex/state-patch` 事件的 `usage.consumed` 累计变化还原每批 token 与发生时刻，再按与实时批次相同的计价规则生成该会话的逐日日桶。日志累计总量超过会话水位时截取最新部分；日志不足时把剩余量记到该会话最后更新时间所在的本地日；日志缺失、无法解压或格式不符时整笔记到该日。回填只写会话日桶，不改全局日桶，因此不会在 `dsh-cost-meter` 中重复计费。
+- 状态升级：`state.json` v1 会就地升级为 v2，原有水位与全局日桶保留，会话日桶通过上面的日志回填生成，并标记 `backfilled: true` 与 `backfillSource`（`log` 或 `updatedMs`）。
 
 ### 5. dsh-pet 适配
 
@@ -99,7 +102,7 @@
 安装方式：
 
 1. 在 DSH 插件界面添加本目录或分发包（本地路径安装），或使用插件管理接口 `install_bundle <本仓库目录>`。
-2. 安装后在插件列表确认「Codex 费用桥接」处于运行状态，版本号为 1.2.0。
+2. 安装后在插件列表确认「Codex 费用桥接」处于运行状态，版本号为 1.2.1。
 3. 如页面未出现新页签，刷新 DSH 页面或重启 DSH。
 
 `dsh-pet` 适配为可选项：需要 `dsh-pet` ≥ 0.4.15 且已启用。`dsh-pet` 与 `dsh-cost-meter` 均不是本仓库的组成部分，需单独安装。
@@ -118,7 +121,7 @@
 
 - 状态文件：`%DSH_HOME%\storages\codex-cost-bridge\state.json`
   - `version`：2
-  - `sessions`：以投影文件名为主键，每项保存 `threadId`、`dshSessionId`、`model`、token 水位、`imported`、`updatedMs`、`latest` 以及按本地日期累加的 `days`
+  - `sessions`：以投影文件名为主键，每项保存 `threadId`、`dshSessionId`、`model`、token 水位、`imported`、`updatedMs`、`latest`、按本地日期累加的 `days`，以及历史回填标记 `backfilled` / `backfillSource`（存在回填时）
   - `days`：全局按本地日期累加的日桶
   - `pending`：等待定价的批次
 - 外部用量快照：`%DSH_HOME%\storages\cost-meter\external_usage.json`，仅含本来源的 `days` 数据及其它来源的原样副本。
@@ -129,9 +132,9 @@
 
 ## 已知边界
 
-1. **首次导入的日期**：`importExisting: true` 时，已有会话的累计用量归入投影文件最后修改时间所在的本地日，并非每次调用的真实发生日。只统计此后的用量可将 `importExisting` 设为 `false` 后重新初始化。
+1. **首次导入的日期**：`importExisting: true` 时，已有会话的累计用量写入全局日桶时归入投影文件最后修改时间所在的本地日；「Codex 用量」页签的会话日桶优先按会话事件日志回填到真实发生日，两者在缺少日志时才会一致地落到最后更新日。只统计此后的用量可将 `importExisting` 设为 `false` 后重新初始化。
 2. **删除状态文件会导致重复计入**：`state.json` 丢失后，投影中的累计用量会被再次当作新用量导入。需要重置时，请先停用插件，删除 `state.json`，并从 `external_usage.json` 中删除本插件来源（没有其它来源时可直接删除该文件；存在其它来源时编辑 JSON 去掉对应 source 对象并更新 `fetchedAt`）。
-3. **历史无法回溯拆分到会话**：1.2.0 之前记入的用量没有会话归属，会话页签对这些历史显示无归属提示。
+3. **历史回填依赖会话日志**：只有本机仍保留该会话的 DSH 事件日志（`session.v4.jsonl.zstd` 或 `.jsonl`）且其中含 Codex `state-patch` 用量记录时，才能按日回填。日志被清理、压缩格式变化或事件结构改变时，该会话历史会整笔记到最后更新时间所在日。日志若以非零累计用量开头，按该条记录的时刻记为线程首批；从零开始增长的正常日志不会重复计数。
 4. **未定价模型**：模型不在价格表中（投影缺少模型名时回退为空字符串或上次记录的模型）的批次进入 `pending`，不参与费用合计，直到价格可用。`pending` 上限 5000 条。
 5. **统计范围**：只统计 DSH 内以 codex 为提供方、经 Codex App Server 写入投影且累计用量大于零的会话。独立运行的 Codex CLI 或其它客户端不写入该投影，无法统计。
 6. **不修改 DSH 原生账本**：会话底栏的 token、上下文占比来自 Codex App Server 插件自身的统计；DSH 账本与 `dsh-cost-meter` 的会话「费用」明细只显示 DSH 自身调用。本插件不伪造这些数据，额外提供会话级「Codex 用量」页签与全局外部用量。
@@ -149,7 +152,7 @@
 npm run check
 node test/smoke.mjs          # 51 项：解析、导入、差分、换线程、待定价、合并、真实 cost-meter 校验、坏状态保护
 node test/pet-smoke.mjs      # 65 项：token 与金额格式化、日/月/累计折叠、币种换算、provider 取数、注册生命周期，以及本机 dsh-pet 真实源码的契约验收
-node test/session-smoke.mjs  # 67 项：v1→v2 迁移、会话归属与隔离、换线程、pending 会话键、HTTP 路由方法/参数/信任校验、注册静态检查
+node test/session-smoke.mjs  # 76 项：v1→v2 迁移、会话归属与隔离、换线程、pending 会话键、会话日志回填与幂等、HTTP 路由方法/参数/信任校验、注册与客户端静态检查
 node test/verify-live.mjs    # 只读实况检查：用本机真实 cost-meter 的解析器验收当前 external_usage.json
 ```
 
@@ -160,14 +163,15 @@ node test/verify-live.mjs    # 只读实况检查：用本机真实 cost-meter �
 - 查看状态：`%DSH_HOME%\storages\codex-cost-bridge\state.json`（`sessions` 水位、`days` 日桶、`pending`）；快照：`%DSH_HOME%\storages\cost-meter\external_usage.json`。
 - 日志前缀 `[codex-cost-bridge]`：首次同步成功输出 `ready: source=..., today N token(s), X day(s), pending P`；失败按原因输出 `sync skipped: ...`。
 - 看不到外部用量：确认 `dsh-cost-meter` 已启用，并在「设置 → 费用 → 概览 → 外部用量」查看；面板已打开时等待下一轮轮询（≤15 秒）或切页后返回。也可运行 `node test/verify-live.mjs` 检查快照是否被接受。
-- 没有「Codex 用量」页签：确认插件版本为 1.2.0 且处于运行状态，然后刷新 DSH 页面或重启；查看 DSH 日志中是否有 `[codex-cost-bridge]` 的警告。
-- 页签提示无可归属用量：该对话可能未使用 codex 提供方，或用量发生在升级到 1.2.0 之前。
+- 没有「Codex 用量」页签：确认插件版本为 1.2.1 且处于运行状态，然后刷新 DSH 页面或重启；若标签栏已放满，页签会收在「…（更多会话视图）」菜单中。查看 DSH 日志中是否有 `[codex-cost-bridge]` 的警告。
+- 页签提示无可归属用量：该对话可能未使用 codex 提供方，或其用量从未写入投影；已导入的 Codex 会话会在升级后自动用会话日志或最后更新时间回填。
 - `dsh-pet` 仍提示「当前服务商暂不支持余额查询」：确认 `dsh-pet` ≥ 0.4.15 且已启用，插件配置未关闭 `petBalance`；查看 `%DSH_HOME%\dsh-pet\logs.txt` 中「余额刷新」记录的 provider 与结果（成功时为 `provider=codex（custom）`），并在会话输入 `/balance` 或在其余额设置中手动刷新。
 - 宠物气泡与「外部用量」金额不同：宠物只汇总 `state.json` 中已定价的批次，不含 `pending`；两者都使用 `ledger.json` 中的汇率，但宠物显示的是 `dsh-pet` 上次刷新时的快照。
 - 费用明显异常：检查 `dsh-cost-meter` 的模型价格、峰谷时段、汇率与匹配设置；缺失价格会进入 `pending`。
 
 ## 版本记录
 
+- **1.2.1**：包名与仓库名调整为 `dsh-cost-bridge`；修复会话用量接口的鉴权注册（改用 `webServer` 的 `auth: 'required'` 注册并校验 owner）；v1→v2 升级时从 DSH 会话事件日志回填按会话、按日的历史 Codex 用量；页签标签改为函数并在标签栏放不下时进入「更多会话视图」溢出菜单。
 - **1.2.0**：新增会话「Codex 用量」页签与同源接口；状态升级到 v2（按会话记录日桶，v1 就地迁移）；外部快照结构与 dsh-pet 服务商接口保持不变。
 - **1.1.0**：新增 `dsh-pet` 的 `codex` 余额服务商适配。
 - **1.0.0**：首次发布，包含投影采集、增量记账、计价与 cost-meter 外部用量快照。
