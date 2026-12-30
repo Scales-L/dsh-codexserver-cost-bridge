@@ -101,9 +101,10 @@
 
 安装方式：
 
-1. 在 DSH 的「插件 → 添加插件」中粘贴仓库地址 `https://github.com/Scales-L/dsh-cost-bridge`，或添加本目录 / 分发包（本地路径安装）；也可使用插件管理接口 `install_bundle <本仓库目录>`。
-2. 安装后在插件列表确认「Codex 费用桥接」处于运行状态，版本号为 1.2.1。
-3. 如页面未出现新页签，刷新 DSH 页面或重启 DSH。
+1. **npm（推荐）**：已发布为 [`dsh-cost-bridge`](https://www.npmjs.com/package/dsh-cost-bridge)（当前 1.2.1）。在 DSH 的「插件 → 添加插件」中填写 `dsh-cost-bridge` 即可安装，或在终端执行 `npm install dsh-cost-bridge`。
+2. **GitHub / 本地**：在「插件 → 添加插件」中粘贴仓库地址 `https://github.com/Scales-L/dsh-cost-bridge`，或添加本目录 / 分发包 `dsh-cost-bridge-1.2.1.zip`（本地路径安装）；也可使用插件管理接口 `install_bundle <本仓库目录>`。
+3. 安装后在插件列表确认「Codex 费用桥接」处于运行状态，版本号为 1.2.1。
+4. 如页面未出现新页签，刷新 DSH 页面或重启 DSH。
 
 `dsh-pet` 适配为可选项：需要 `dsh-pet` ≥ 0.4.15 且已启用。`dsh-pet` 与 `dsh-cost-meter` 均不是本仓库的组成部分，需单独安装。
 
