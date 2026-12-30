@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex Cost Bridge",
-    "description": "Reads Codex App Server native token usage from the session projections, prices it with dsh-cost-meter's own pricing module, and writes dsh-cost-meter's external usage snapshot (external_usage.json). Does not modify dsh-cost-meter or the DSH ledger."
+    "description": "Reads native token usage written by Codex App Server into DSH session projections, prices it with dsh-cost-meter's pricing configuration, writes dsh-cost-meter's external usage snapshot (external_usage.json), adds a per-conversation Codex usage tab, and registers a codex usage provider for dsh-pet. Does not modify dsh-cost-meter, dsh-pet, or the DSH ledger."
   }
 }
