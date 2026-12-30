@@ -15,4 +15,4 @@
 #     petBalance: true                  # 是否向 dsh-pet 注册 codex 余额服务商
 - insert:
     - id: codex-cost-bridge
-      name: '@local/codex-cost-bridge'
+      name: 'dsh-cost-bridge'
