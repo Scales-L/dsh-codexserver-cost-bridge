@@ -1,0 +1,18 @@
+# codex-cost-bridge：把 Codex App Server 的原生 token 用量（投影缓存
+# rows.tavloCodex.val.usage.consumed）按 dsh-cost-meter 的计价规则换算后：
+#   1. 写入 dsh-cost-meter 的外部用量快照 external_usage.json；
+#   2. 在 DSH 会话标签栏提供「Codex 用量」页签（按会话归属）；
+#   3. 向 dsh-pet 注册 codex 余额服务商（今日/本月/累计本地记账）。
+# 不修改 dsh-cost-meter 与 dsh-pet 的文件，不写 DSH 原生账本。
+#
+# 可选配置（一般不用填）：
+#   config:
+#     sourceName: Codex App Server      # 外部来源显示名（1–64 字符）
+#     intervalSeconds: 15               # 轮询间隔（秒，最小 5）
+#     heartbeatSeconds: 60              # 用量无变化时刷新 fetchedAt 的间隔（秒，最小 30）
+#     importExisting: true              # 首次启用时导入已有 Codex 会话的累计用量
+#     costMeterDir: <绝对路径>          # 默认自动从当前 profile 解析 dsh-cost-meter
+#     petBalance: true                  # 是否向 dsh-pet 注册 codex 余额服务商
+- insert:
+    - id: codex-cost-bridge
+      name: '@local/codex-cost-bridge'
