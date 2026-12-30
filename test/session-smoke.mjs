@@ -12,6 +12,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import zlib from 'node:zlib'
 import { CodexCostBridge } from '../lib/bridge.js'
 import { localDayKey, normalizeState, parseCodexUsage, SESSION_ROUTE } from '../lib/usage.js'
 import { loadPricingModules, resolveCostMeterDir } from '../lib/pricing-adapter.js'
@@ -292,21 +293,8 @@ const sr = b2.sessionUsage('session-aaa')
 check('restart: session usage preserved', sr.matched && sr.today.calls === 3 && sr.today.input === 157 && sr.latest.contextUsed === 75)
 
 /* ---------- 3. HTTP route ---------- */
-function ctxWith(rejection) {
-  return {
-    get(name) {
-      if (name !== 'connection') return undefined
-      if (rejection === '__missing__') return undefined
-      return {
-        requestRejection() {
-          if (rejection === '__throw__') throw new Error('boom')
-          return rejection
-        },
-      }
-    },
-  }
-}
-function callHandler(handler, { method = 'GET', url = SESSION_ROUTE, headers = {} } = {}) {
+const OWNER = { principal: { kind: 'owner' } }
+function callHandler(handler, { method = 'GET', url = SESSION_ROUTE, headers = {}, peer = OWNER } = {}) {
   return new Promise((resolve) => {
     let body = ''
     const res = {
@@ -329,11 +317,11 @@ function callHandler(handler, { method = 'GET', url = SESSION_ROUTE, headers = {
       },
     }
     const req = { method, url, headers: { host: '127.0.0.1:51572', ...headers } }
-    Promise.resolve(handler(req, res)).catch((err) => resolve({ status: -1, error: String(err) }))
+    Promise.resolve(handler(req, res, peer)).catch((err) => resolve({ status: -1, error: String(err) }))
   })
 }
 
-const trusted = createSessionHandler(ctxWith(undefined), b2, { logger: silent })
+const trusted = createSessionHandler({}, b2, { logger: silent })
 const okRes = await callHandler(trusted, { url: `${SESSION_ROUTE}?id=session-aaa` })
 check('http: trusted GET → 200 ok', okRes.status === 200 && okRes.body && okRes.body.ok === true, JSON.stringify(okRes).slice(0, 240))
 check('http: payload carries session usage', okRes.body && okRes.body.matched === true && okRes.body.sessionId === 'session-aaa' && okRes.body.today.calls === 3 && okRes.body.total.input === 157 && okRes.body.latest.contextUsed === 75, JSON.stringify(okRes.body && okRes.body.today))
@@ -354,13 +342,13 @@ check('http: POST → 405 with Allow', postRes.status === 405 && postRes.headers
 const headRes = await callHandler(trusted, { method: 'HEAD', url: `${SESSION_ROUTE}?id=session-aaa` })
 check('http: HEAD accepted', headRes.status === 200)
 
-const untrusted = createSessionHandler(ctxWith(403), b2, { logger: silent })
-const uRes = await callHandler(untrusted, { url: `${SESSION_ROUTE}?id=session-aaa` })
-check('http: untrusted origin → rejection status, no usage', uRes.status === 403 && uRes.body.ok === false && uRes.body.today === undefined, JSON.stringify(uRes))
-const missing = createSessionHandler(ctxWith('__missing__'), b2, { logger: silent })
-check('http: connection service missing → fails closed 503', (await callHandler(missing)).status === 503)
-const throwing = createSessionHandler(ctxWith('__throw__'), b2, { logger: silent })
-check('http: trust check throwing → fails closed 503', (await callHandler(throwing)).status === 503)
+const untrusted = createSessionHandler({}, b2, { logger: silent })
+const uRes = await callHandler(untrusted, { url: `${SESSION_ROUTE}?id=session-aaa`, peer: { principal: { kind: 'remote' } } })
+check('http: non-owner Peer → 403, no usage', uRes.status === 403 && uRes.body.ok === false && uRes.body.today === undefined, JSON.stringify(uRes))
+const anonRes = await callHandler(untrusted, { url: `${SESSION_ROUTE}?id=session-aaa`, peer: null })
+check('http: anonymous (no Peer) → 403', anonRes.status === 403)
+const barePeerRes = await callHandler(untrusted, { url: `${SESSION_ROUTE}?id=session-aaa`, peer: {} })
+check('http: malformed Peer → 403', barePeerRes.status === 403)
 
 // handler refreshes from the projection cache on demand: new usage appears without waiting for the 15s timer
 await writeSession(env.cacheDir, 'session-aaa.json', {
@@ -394,19 +382,107 @@ check('http: GET syncs first, returns new delta', freshRes.status === 200 && fre
   const mountCtx = { inject(names, cb) { cb(webCtx) } }
   const p = mountSessionView(mountCtx, b2, { logger: silent })
   check('mount: returns route path', p === SESSION_ROUTE)
-  check('mount: registers exact route + handler + effect', registered && registered.kind === 'exact' && registered.path === SESSION_ROUTE && typeof registered.handler === 'function' && effectLabels.length === 1, JSON.stringify({ registered: registered && { kind: registered.kind, path: registered.path }, effectLabels }))
+  check('mount: registers exact route with auth required + handler + effect', registered && registered.kind === 'exact' && registered.auth === 'required' && registered.path === SESSION_ROUTE && typeof registered.handler === 'function' && effectLabels.length === 1, JSON.stringify({ registered: registered && { kind: registered.kind, auth: registered.auth, path: registered.path }, effectLabels }))
   const noInject = { }
   check('mount: tolerates missing inject (returns null, no throw)', mountSessionView(noInject, b2, { logger: silent }) === null)
+}
+
+/* ---------- 3b. v1 -> v2 history backfill from DSH session event logs ---------- */
+{
+  const env3 = await makeRoot('backfill')
+  await writeLedger(env3.ledgerPath, config)
+  const dayA = new Date(2026, 11, 28, 10, 0, 0).getTime()
+  const dayB = new Date(2026, 11, 29, 10, 0, 0).getTime()
+  const keyA = localDayKey(dayA)
+  const keyB = localDayKey(dayB)
+  const patch = (time, threadId, c) => JSON.stringify({
+    type: 'plugin:tavlo-codex/state-patch',
+    seq: 1,
+    time,
+    data: {
+      meta: {
+        version: 1,
+        threadId,
+        usage: {
+          consumed: {
+            inputTokens: c.inputTokens,
+            cacheReadTokens: c.cacheReadTokens,
+            cacheWriteTokens: 0,
+            outputTokens: c.outputTokens,
+            reasoningTokens: c.reasoningTokens,
+            totalTokens: c.inputTokens + c.cacheReadTokens + c.outputTokens,
+          },
+        },
+      },
+    },
+  })
+  const writeLog = async (sid, rows) => {
+    const dir = path.join(env3.root, 'sessions', '--D-deepseek-test--', sid)
+    await fs.mkdir(dir, { recursive: true })
+    const text = rows.join('\n') + '\n'
+    await fs.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(text, 'utf8')))
+  }
+  await writeLog('session-old-1', [
+    patch(dayA + 60000, 'th-1', { inputTokens: 100, cacheReadTokens: 1000, outputTokens: 50, reasoningTokens: 5 }),
+    patch(dayA + 120000, 'th-1', { inputTokens: 100, cacheReadTokens: 1000, outputTokens: 50, reasoningTokens: 5 }),
+    patch(dayB + 60000, 'th-1', { inputTokens: 130, cacheReadTokens: 1100, outputTokens: 60, reasoningTokens: 8 }),
+  ])
+  await writeLog('session-old-2', [
+    patch(dayB + 10000, 'th-2', { inputTokens: 10, cacheReadTokens: 50, outputTokens: 5, reasoningTokens: 0 }),
+    patch(dayB + 20000, 'th-3', { inputTokens: 1, cacheReadTokens: 2, outputTokens: 0, reasoningTokens: 0 }),
+  ])
+  await writeSession(env3.cacheDir, 'session-old-1.json', {
+    dshSessionId: 'session-old-1', threadId: 'th-1', input: 130, cacheRead: 1100, output: 60, reasoning: 8,
+  })
+  await writeSession(env3.cacheDir, 'session-old-2.json', {
+    dshSessionId: 'session-old-2', threadId: 'th-3', input: 11, cacheRead: 52, output: 5, reasoning: 0,
+  })
+  const stateDir = path.join(env3.root, 'storages', 'codex-cost-bridge')
+  await fs.mkdir(stateDir, { recursive: true })
+  const legacyState = {
+    version: 1,
+    createdAt: new Date(dayA).toISOString(),
+    updatedAt: new Date(dayB).toISOString(),
+    sessions: {
+      'session-old-1.json': { threadId: 'th-1', dshSessionId: 'session-old-1', model: 'deepseek-flash', input: 130, cacheRead: 1100, cacheWrite: 0, output: 60, reasoning: 8, imported: true, updatedMs: dayB + 80000 },
+      'session-old-2.json': { threadId: 'th-3', dshSessionId: 'session-old-2', model: 'deepseek-flash', input: 11, cacheRead: 52, cacheWrite: 0, output: 5, reasoning: 0, imported: true, updatedMs: dayB + 80000 },
+    },
+    days: {
+      [keyA]: { input: 100, output: 50, cached: 1000, cacheWrite: 0, reasoning: 5, calls: 1, costUsd: 0.11 },
+      [keyB]: { input: 41, output: 15, cached: 152, cacheWrite: 0, reasoning: 3, calls: 1, costUsd: 0.22 },
+    },
+    pending: [],
+  }
+  await fs.writeFile(path.join(stateDir, 'state.json'), JSON.stringify(legacyState, null, 2), 'utf8')
+  const b3 = makeBridge(env3)
+  const res3 = await b3.runOnce()
+  const st3 = await readJson(b3.statePath)
+  const sa = st3.sessions['session-old-1.json']
+  const sb = st3.sessions['session-old-2.json']
+  check('backfill: state upgraded to v2 and written', st3.version === 2, JSON.stringify({ version: st3.version }))
+  check('backfill: session-old-1 split across two days', sa.days[keyA] && sa.days[keyA].input === 100 && sa.days[keyA].cached === 1000 && sa.days[keyA].output === 50 && sa.days[keyA].calls === 1 && sa.days[keyB] && sa.days[keyB].input === 30 && sa.days[keyB].cached === 100 && sa.days[keyB].output === 10 && sa.days[keyB].calls === 1, JSON.stringify(sa.days))
+  check('backfill: session-old-2 thread switch folded into its day', sb.days[keyB] && sb.days[keyB].input === 11 && sb.days[keyB].cached === 52 && sb.days[keyB].output === 5 && sb.days[keyB].calls === 2, JSON.stringify(sb.days))
+  near('backfill: per-day cost priced', sa.days[keyA].costUsd + sa.days[keyB].costUsd, (() => { const p1 = pricing.costOf({ input: 100, output: 50, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, pricing.providerPriceEntryFor('codex', 'deepseek-flash', config.prices, { mode: 'auto', overrides: config.priceOverrides }).entry, dayA + 60000, { enabled: true, effectiveAtMs: Date.parse(config.peakEffectiveAt), windows: config.peakWindows, holidays: config.peakHolidays }); return pricing.usdFromCost(p1, 'USD', FX) })() + (() => { const p2 = pricing.costOf({ input: 30, output: 10, cacheRead: 100, cacheWrite: 0, reasoning: 0 }, pricing.providerPriceEntryFor('codex', 'deepseek-flash', config.prices, { mode: 'auto', overrides: config.priceOverrides }).entry, dayB + 60000, { enabled: true, effectiveAtMs: Date.parse(config.peakEffectiveAt), windows: config.peakWindows, holidays: config.peakHolidays }); return pricing.usdFromCost(p2, 'USD', FX) })(), 1e-9)
+  check('backfill: global days untouched (no double count)', st3.days[keyA].calls === 1 && st3.days[keyA].costUsd === 0.11 && st3.days[keyB].calls === 1 && st3.days[keyB].costUsd === 0.22, JSON.stringify(st3.days))
+  check('backfill: no new batches booked', res3.changedBatches === 0, JSON.stringify(res3))
+  const su3 = b3.sessionUsage('session-old-1')
+  check('backfill: sessionUsage totals rebuilt', su3.matched === true && su3.total.input === 130 && su3.total.cacheRead === 1100 && su3.total.output === 60 && su3.total.calls === 2 && su3.days.length === 2, JSON.stringify(su3.total))
+  check('backfill: snapshot keeps global shape', !JSON.stringify(await readJson(env3.snapshotPath)).includes('session-old'))
+  // Restarting from the upgraded v2 state must not backfill again.
+  const b4 = makeBridge(env3)
+  await b4.runOnce()
+  const st4 = await readJson(b4.statePath)
+  check('backfill: second run idempotent', st4.sessions['session-old-1.json'].days[keyA].calls === 1 && st4.sessions['session-old-1.json'].days[keyB].calls === 1)
 }
 
 /* ---------- 4. client bundle + manifest wiring (static) ---------- */
 {
   const pkg = JSON.parse(await fs.readFile(path.join(pluginRoot, 'package.json'), 'utf8'))
   const client = await fs.readFile(path.join(pluginRoot, 'client.js'), 'utf8')
-  check('manifest: version 1.2.0', pkg.version === '1.2.0')
+  check('manifest: version 1.2.1', pkg.version === '1.2.1')
   check('manifest: client export + files entry', pkg.exports['./client'] === './client.js' && pkg.files.includes('client.js'))
   check('manifest: dsh.client web + conversation ui inject', pkg.dsh && pkg.dsh.client && pkg.dsh.client.platform === 'web' && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'))
-  check('client: loads through __ModuleLoader__ with package id', client.includes('window.__ModuleLoader__.load') && client.includes("id: '@local/codex-cost-bridge'"))
+  check('client: loads through __ModuleLoader__ with package id', client.includes('window.__ModuleLoader__.load') && client.includes("id: 'dsh-cost-bridge'"))
   check('client: registers conversation.view tab labelled Codex 用量', client.includes("'conversation.view'") && client.includes('Codex 用量') && client.includes("id: 'codex-cost-bridge-usage'"))
   check('client: reads same-origin session endpoint with credentials', client.includes("'/codex-cost-bridge/session'") && client.includes('credentials: \'same-origin\'') && client.includes('sessionId'))
   check('client: polls every 15s', client.includes('15000'))
