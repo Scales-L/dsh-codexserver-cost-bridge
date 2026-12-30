@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 费用桥接",
+    "description": "读取 Codex App Server 的原生 token 用量投影，按 dsh-cost-meter 的计价规则换算后写入其外部用量快照（external_usage.json）；不修改 dsh-cost-meter，不写 DSH 账本。"
+  }
+}
