@@ -1,4 +1,4 @@
-# codex-cost-bridge：把 Codex App Server 的原生 token 用量（投影缓存
+# dsh-codexserver-cost-bridge：把 Codex App Server 的原生 token 用量（投影缓存
 # rows.tavloCodex.val.usage.consumed）按 dsh-cost-meter 的计价规则换算后：
 #   1. 写入 dsh-cost-meter 的外部用量快照 external_usage.json；
 #   2. 在 DSH 会话标签栏提供「Codex 用量」页签（按会话归属）；
@@ -14,5 +14,5 @@
 #     costMeterDir: <绝对路径>          # 默认自动从当前 profile 解析 dsh-cost-meter
 #     petBalance: true                  # 是否向 dsh-pet 注册 codex 余额服务商
 - insert:
-    - id: codex-cost-bridge
-      name: 'dsh-cost-bridge'
+    - id: dsh-codexserver-cost-bridge
+      name: 'dsh-codexserver-cost-bridge'

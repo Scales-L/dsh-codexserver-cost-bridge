@@ -1,5 +1,5 @@
 /**
- * codex-cost-bridge — Host-side DSH plugin.
+ * dsh-codexserver-cost-bridge — Host-side DSH plugin (previously codex-cost-bridge).
  *
  * Codex App Server turns (Codex provider in DSH) record their native usage only
  * in the session projection (`tavloCodex.usage`), so DSH's own cost meter shows
@@ -14,7 +14,7 @@ import { mountPetBalance } from './lib/pet-adapter.js'
 import { resolveCostMeterDir } from './lib/pricing-adapter.js'
 import { mountSessionView } from './lib/session-view.js'
 
-export const name = 'codex-cost-bridge'
+export const name = 'dsh-codexserver-cost-bridge'
 
 export function apply(ctx, config = {}) {
   const env = process.env
@@ -57,7 +57,7 @@ export function apply(ctx, config = {}) {
     bridge.stop()
   }
   try {
-    ctx.effect(() => () => disposeAll(), 'codex-cost-bridge: external usage sync timer')
+    ctx.effect(() => () => disposeAll(), 'dsh-codexserver-cost-bridge: external usage sync timer')
   } catch {
     if (typeof ctx.on === 'function') ctx.on('dispose', disposeAll)
   }

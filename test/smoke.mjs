@@ -1,5 +1,5 @@
 /**
- * Smoke tests for codex-cost-bridge.
+ * Smoke tests for dsh-codexserver-cost-bridge.
  *
  * Run with:  node test/smoke.mjs
  *

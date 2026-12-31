@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-cost-bridge',
+  id: 'dsh-codexserver-cost-bridge',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -255,7 +255,7 @@ window.__ModuleLoader__.load({
       const note = h(
         'div',
         { style: S.note },
-        '只统计本对话里 Codex App Server 的原生调用（Codex 提供方模型）。数据由 codex-cost-bridge 按 cost-meter 的计价表换算，同时汇入「设置 → 费用 → 概览」的外部用量；与 cost-meter「费用」页的 DSH 账本口径分开，互不重复。',
+        '只统计本对话里 Codex App Server 的原生调用（Codex 提供方模型）。数据由 dsh-codexserver-cost-bridge 按 cost-meter 的计价表换算，同时汇入「设置 → 费用 → 概览」的外部用量；与 cost-meter「费用」页的 DSH 账本口径分开，互不重复。',
       )
 
       const children = [header, note]
@@ -389,12 +389,33 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('conversation.view', () =>
-          ctx.slots.register(
-            { name: 'conversation.view', id: 'codex-cost-bridge-usage', order: 101, label: () => 'Codex 用量', locale: 'codex-cost-bridge' },
-            CodexSessionUsage,
-          ),
-        )
+        let dispose = null
+        let withdrawn = false
+        const withdraw = () => {
+          if (withdrawn) return
+          withdrawn = true
+          try {
+            if (typeof dispose === 'function') dispose()
+            else if (dispose && typeof dispose.dispose === 'function') dispose.dispose()
+          } catch { /* ignore */ }
+          dispose = null
+        }
+        // When dsh-cost-guard is installed it owns the Codex usage view (inside DSH Cost Guard);
+        // the standalone 「Codex 用量」 tab is withdrawn so the two never compete for space.
+        try {
+          if (typeof window !== 'undefined' && window.__DSH_COST_GUARD_ACTIVE__) return
+        } catch { /* ignore */ }
+        try {
+          dispose = ctx.slots.inject('conversation.view', () =>
+            ctx.slots.register(
+              { name: 'conversation.view', id: 'codex-cost-bridge-usage', order: 101, label: () => 'Codex 用量', locale: 'codex-cost-bridge' },
+              CodexSessionUsage,
+            ),
+          )
+        } catch { dispose = null }
+        try {
+          if (typeof window !== 'undefined') window.addEventListener('dsh-cost-guard:ready', withdraw)
+        } catch { /* ignore */ }
       },
     }
   },
