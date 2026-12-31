@@ -5,7 +5,7 @@
 | 输出 | 可见位置 | 统计范围 |
 | --- | --- | --- |
 | 外部用量快照 `external_usage.json` | dsh-cost-meter 的「设置 → 费用 → 概览 → 外部用量」与「DSH + 外部合计」卡片 | 全局，按本地自然日 |
-| 「Codex 用量」会话页签（独立显示；与 `dsh-cost-guard` 同装时自动收起并并入 DSH Cost Guard） | 会话顶部标签栏（标签栏放不下时收在「… → 更多会话视图」菜单中） | 单个对话 |
+| 「Codex 用量」会话页签（独立显示；与 `@scales-l/dsh-cost-guard` 同装时自动收起并并入 DSH Cost Guard） | 会话顶部标签栏（标签栏放不下时收在「… → 更多会话视图」菜单中） | 单个对话 |
 | `codex` 余额服务商 | dsh-pet 桌宠气泡（今日 / 本月 / 累计三页） | 全局 |
 
 插件不修改 `dsh-cost-meter`、`dsh-pet` 或 DSH 自身账本，不发起网络请求，也不产生模型调用费用。所有金额均为根据本机配置得到的本地估算值。
@@ -54,7 +54,7 @@
 ### 4. 「Codex 用量」会话页签
 
 - 客户端在 `conversation.view` 插槽注册页签，id 为 `codex-cost-bridge-usage`，`order` 为 101，位于 `dsh-cost-meter` 的「费用」之后。
-- 与 `dsh-cost-guard` 同装（guard ≥ 0.1.6、bridge ≥ 1.2.2）：guard 加载时会设置 `window.__DSH_COST_GUARD_ACTIVE__` 并广播 `dsh-cost-guard:ready`。本插件若检测到该标记则不注册此页签；若本插件先注册，收到事件后撤回自己的注册。此时 Codex 用量改在省钱管家的「Codex 原生用量（本对话）」分区查看；未装或未启用 guard 时页签照常显示。
+- 与 `@scales-l/dsh-cost-guard` 同装（guard ≥ 0.1.6、bridge ≥ 1.2.2）：guard 加载时会设置 `window.__DSH_COST_GUARD_ACTIVE__` 并广播 `dsh-cost-guard:ready`。本插件若检测到该标记则不注册此页签；若本插件先注册，收到事件后撤回自己的注册。此时 Codex 用量改在 DSH Cost Guard 的「Codex 原生用量（本对话）」分区查看；未装或未启用 guard 时页签照常显示。
 - 页签展示：
   - 标题、当前会话 ID 与手动「刷新」按钮；
   - 本对话的今日、本月、累计三张卡片：估算费用、记账批次、合计 token、未缓存输入、缓存读取、输出；
@@ -116,7 +116,7 @@
 | `dsh-cost-meter` | 必需 | 提供计价模块与账本配置；本插件写入其外部用量快照 `external_usage.json`，由它在「概览」中展示「外部用量」与「DSH + 外部合计」。不修改其文件与 `ledger.json`。 |
 | Codex App Server 插件（投影写入方） | 必需，只读 | 本插件只读取该插件写入 `session_projcache` 的 `tavloCodex` 用量。上下文卡片还依赖投影中的 `usage.last` 与 `usage.contextWindow`。不修改其文件，也不调用其接口。 |
 | `dsh-pet` | 可选 | 通过 `petApi7340.balance.register` 注册 `codex` 服务商，为跟随模式下的 Codex 会话气泡提供本地记账视图。 |
-| `dsh-cost-guard` | 可选 | 同装时由省钱管家接管 Codex 用量的展示：本插件检测到 `window.__DSH_COST_GUARD_ACTIVE__`（或收到 `dsh-cost-guard:ready`）后不注册/撤回独立的「Codex 用量」页签，数据仍由本插件采集，并在省钱管家的「Codex 原生用量（本对话）」分区展示。 |
+| `@scales-l/dsh-cost-guard` | 可选 | 同装时由 DSH Cost Guard 接管 Codex 用量的展示：本插件检测到 `window.__DSH_COST_GUARD_ACTIVE__`（或收到 `dsh-cost-guard:ready`）后不注册/撤回独立的「Codex 用量」页签，数据仍由本插件采集，并在 DSH Cost Guard 的「Codex 原生用量（本对话）」分区展示。 |
 | DSH 宿主 | 必需 | 使用 `conversation.view` 插槽、`webServer` 路由注册、`connection.requestRejection` 信任校验以及客户端 `slots` 注入；客户端包声明依赖 `@deepseek-ai/dsh-client-ui-conversation`。 |
 | 其它上下文或账单类插件（如 `dsh-context`、`billion-context`、独立记账挂件等） | 无直接联动 | 本插件不向它们写入数据，也不调用它们；它们各自的统计范围不受本插件影响。Codex 的原生上下文占用与 token 汇总以 Codex 插件底栏及本插件的「Codex 用量」页签为准。 |
 
@@ -166,7 +166,7 @@ node test/verify-live.mjs    # 只读实况检查：用本机真实 cost-meter �
 - 查看状态：`%DSH_HOME%\storages\codex-cost-bridge\state.json`（`sessions` 水位、`days` 日桶、`pending`）；快照：`%DSH_HOME%\storages\cost-meter\external_usage.json`。
 - 日志前缀 `[codex-cost-bridge]`：首次同步成功输出 `ready: source=..., today N token(s), X day(s), pending P`；失败按原因输出 `sync skipped: ...`。
 - 看不到外部用量：确认 `dsh-cost-meter` 已启用，并在「设置 → 费用 → 概览 → 外部用量」查看；面板已打开时等待下一轮轮询（≤15 秒）或切页后返回。也可运行 `node test/verify-live.mjs` 检查快照是否被接受。
-- 没有「Codex 用量」页签：确认插件版本为 1.3.0 且处于运行状态，然后刷新 DSH 页面或重启；若标签栏已放满，页签会收在「…（更多会话视图）」菜单中。若同时安装了 `dsh-cost-guard`（≥ 0.1.6），独立页签按设计自动收起，请在 DSH Cost Guard 的「Codex 原生用量（本对话）」分区查看。查看 DSH 日志中是否有 `[codex-cost-bridge]` 的警告。
+- 没有「Codex 用量」页签：确认插件版本为 1.3.0 且处于运行状态，然后刷新 DSH 页面或重启；若标签栏已放满，页签会收在「…（更多会话视图）」菜单中。若同时安装了 `@scales-l/dsh-cost-guard`（≥ 0.1.6），独立页签按设计自动收起，请在 DSH Cost Guard 的「Codex 原生用量（本对话）」分区查看。查看 DSH 日志中是否有 `[codex-cost-bridge]` 的警告。
 - 页签提示无可归属用量：该对话可能未使用 codex 提供方，或其用量从未写入投影；已导入的 Codex 会话会在升级后自动用会话日志或最后更新时间回填。
 - `dsh-pet` 仍提示「当前服务商暂不支持余额查询」：确认 `dsh-pet` ≥ 0.4.15 且已启用，插件配置未关闭 `petBalance`；查看 `%DSH_HOME%\dsh-pet\logs.txt` 中「余额刷新」记录的 provider 与结果（成功时为 `provider=codex（custom）`），并在会话输入 `/balance` 或在其余额设置中手动刷新。
 - 宠物气泡与「外部用量」金额不同：宠物只汇总 `state.json` 中已定价的批次，不含 `pending`；两者都使用 `ledger.json` 中的汇率，但宠物显示的是 `dsh-pet` 上次刷新时的快照。
@@ -175,7 +175,7 @@ node test/verify-live.mjs    # 只读实况检查：用本机真实 cost-meter �
 ## 版本记录
 
 - **1.2.2**：与 `dsh-cost-guard` 0.1.6+ 协作：检测到 guard 已加载时不注册独立的「Codex 用量」页签，或收到 `dsh-cost-guard:ready` 后撤回自己的注册，把 Codex 用量统一并入 DSH Cost Guard；其余采集、计价、外部快照与 dsh-pet 适配逻辑不变。
-- **1.3.0**：包名、GitHub 仓库名与客户端模块 id 更名为 `dsh-codexserver-cost-bridge`，与 `dsh-cost-guard` 的新名称和页签互斥逻辑保持兼容。状态目录 `storages/codex-cost-bridge`、日志前缀、同源接口 `/codex-cost-bridge/session` 与页签注册 id `codex-cost-bridge-usage` 保持不变，升级后原有数据与已保存布局继续可用。
+- **1.3.0**：包名、GitHub 仓库名与客户端模块 id 更名为 `dsh-codexserver-cost-bridge`，与 `@scales-l/dsh-cost-guard` 的新名称和页签互斥逻辑保持兼容（事件协议名 `dsh-cost-guard:ready` 与 `window.__DSH_COST_GUARD_ACTIVE__` 保持不变）。状态目录 `storages/codex-cost-bridge`、日志前缀、同源接口 `/codex-cost-bridge/session` 与页签注册 id `codex-cost-bridge-usage` 保持不变，升级后原有数据与已保存布局继续可用。
 - **1.2.1**：包名与仓库名调整为 `dsh-cost-bridge`；修复会话用量接口的鉴权注册（改用 `webServer` 的 `auth: 'required'` 注册并校验 owner）；v1→v2 升级时从 DSH 会话事件日志回填按会话、按日的历史 Codex 用量；页签标签改为函数并在标签栏放不下时进入「更多会话视图」溢出菜单。
 - **1.2.0**：新增会话「Codex 用量」页签与同源接口；状态升级到 v2（按会话记录日桶，v1 就地迁移）；外部快照结构与 dsh-pet 服务商接口保持不变。
 - **1.1.0**：新增 `dsh-pet` 的 `codex` 余额服务商适配。

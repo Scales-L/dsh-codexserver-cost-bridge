@@ -400,7 +400,7 @@ window.__ModuleLoader__.load({
           } catch { /* ignore */ }
           dispose = null
         }
-        // When dsh-cost-guard is installed it owns the Codex usage view (inside DSH Cost Guard);
+        // When @scales-l/dsh-cost-guard is installed it owns the Codex usage view (inside DSH Cost Guard);
         // the standalone 「Codex 用量」 tab is withdrawn so the two never compete for space.
         try {
           if (typeof window !== 'undefined' && window.__DSH_COST_GUARD_ACTIVE__) return
