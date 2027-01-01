@@ -1,8 +1,8 @@
 {
   "name": "dsh-codexserver-cost-bridge",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
-  "description": "Bridges Codex App Server native token usage into dsh-cost-meter's external usage snapshot (external_usage.json), adds a per-conversation Codex usage tab, and registers an optional dsh-pet balance provider for Codex usage and cost.",
+  "description": "Bridges Codex App Server native token usage into dsh-cost-meter's external usage snapshot (external_usage.json), attributes token deltas to DSH turn/step for per-step cost fusion, adds a per-conversation Codex usage tab, and registers an optional dsh-pet balance provider. Prices each batch with cost-meter when available and a bundled price snapshot otherwise.",
   "license": "MIT",
   "author": "Scales-L",
   "homepage": "https://github.com/Scales-L/dsh-codexserver-cost-bridge#readme",
@@ -18,6 +18,8 @@
     "dsh",
     "dsh-plugin",
     "codex",
+    "codex-usage",
+    "step-usage",
     "cost-meter",
     "token-usage"
   ],

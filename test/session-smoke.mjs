@@ -14,7 +14,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import zlib from 'node:zlib'
 import { CodexCostBridge } from '../lib/bridge.js'
-import { localDayKey, normalizeState, parseCodexUsage, SESSION_ROUTE } from '../lib/usage.js'
+import { localDayKey, normalizeState, parseCodexLogStepBatches, parseCodexUsage, SESSION_ROUTE } from '../lib/usage.js'
 import { loadPricingModules, resolveCostMeterDir } from '../lib/pricing-adapter.js'
 import { createSessionHandler, mountSessionView } from '../lib/session-view.js'
 
@@ -475,12 +475,166 @@ check('http: GET syncs first, returns new delta', freshRes.status === 200 && fre
   check('backfill: second run idempotent', st4.sessions['session-old-1.json'].days[keyA].calls === 1 && st4.sessions['session-old-1.json'].days[keyB].calls === 1)
 }
 
+/* ---------- 3c. per-step Codex attribution ---------- */
+{
+  const base = Date.now() - 60000
+  const row = (type, time, data) => JSON.stringify({ type, seq: 1, time, data })
+  const patch = (time, consumed, threadId = 'thread-steps') => row('plugin:tavlo-codex/state-patch', time, {
+    meta: {
+      version: 1, threadId,
+      usage: {
+        model: 'deepseek-flash',
+        consumed: {
+          inputTokens: consumed[0], cacheReadTokens: consumed[1], cacheWriteTokens: 0,
+          outputTokens: consumed[2], reasoningTokens: consumed[3],
+          totalTokens: consumed[0] + consumed[1] + consumed[2],
+        },
+      },
+    },
+  })
+  const step = (kind, time, turn, stepNo) => row(kind, time, { turn, step: stepNo })
+  const line = (text) => text + '\n'
+
+  // pure parser: both patch placements, current-vs-last attribution, and seeded cutoff
+  const pure = [
+    JSON.stringify({ type: 'session', id: 's-pure', isSeeded: false, createdAt: base - 1000 }),
+    step('step/start', base, 2, 1),
+    row('assistant/message', base + 100, { turn: 2, step: 1 }),
+    patch(base + 400, [100, 1000, 50, 5]),
+    step('step/end', base + 500, 2, 1),
+    step('step/start', base + 600, 2, 2),
+    patch(base + 700, [160, 2000, 80, 10]),
+    step('step/end', base + 800, 2, 2),
+    step('step/start', base + 900, 2, 3),
+    step('step/end', base + 1000, 2, 3),
+    patch(base + 1100, [190, 2500, 100, 12]), // post-step-end patch -> step 3
+    patch(base + 1200, [190, 2500, 100, 12]), // zero delta -> ignored
+  ].join('\n')
+  const batches = parseCodexLogStepBatches(pure)
+  check('steps: pure parser attributes pre- and post-step-end patches', batches.length === 3 && batches.every((b) => b.turn === 2 && b.step === batches.indexOf(b) + 1), JSON.stringify(batches.map((b) => [b.turn, b.step, b.tokens])))
+  check('steps: pure parser token deltas', batches[0]?.tokens.input === 100 && batches[1]?.tokens.input === 60 && batches[1]?.tokens.cacheRead === 1000 && batches[2]?.tokens.input === 30 && batches[2]?.tokens.cacheRead === 500 && batches[2]?.tokens.output === 20 && batches[2]?.tokens.reasoning === 2, JSON.stringify(batches.map((b) => b.tokens)))
+  const seededText = [
+    JSON.stringify({ type: 'session', id: 's-seed', isSeeded: true, createdAt: base - 100 }),
+    step('step/start', base - 500, 1, 1),
+    patch(base - 400, [50, 500, 10, 1]),
+    step('step/end', base - 300, 1, 1),
+    step('step/start', base, 1, 2),
+    patch(base + 200, [80, 700, 20, 2]),
+    step('step/end', base + 300, 1, 2),
+  ].join('\n')
+  const seededBatches = parseCodexLogStepBatches(seededText)
+  check('steps: seeded delta before createdAt is ignored', seededBatches.length === 1 && seededBatches[0].step === 2 && seededBatches[0].tokens.input === 30 && seededBatches[0].tokens.cacheRead === 200, JSON.stringify(seededBatches))
+
+  // bridge integration: runOnce prices each step and keeps them across runs
+  const env4 = await makeRoot('steps')
+  await writeLedger(env4.ledgerPath, config)
+  const writeStepLog = async (rows) => {
+    const dir = path.join(env4.root, 'sessions', '--D-deepseek-test--', 'session-steps')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(rows.join('\n') + '\n', 'utf8')))
+  }
+  const firstRows = [
+    JSON.stringify({ type: 'session', id: 'session-steps', isSeeded: false, createdAt: base - 1000 }),
+    step('step/start', base, 1, 1),
+    row('assistant/message', base + 100, { turn: 1, step: 1 }),
+    patch(base + 400, [100, 1000, 50, 5]),
+    step('step/end', base + 500, 1, 1),
+    step('step/start', base + 600, 1, 2),
+    row('assistant/message', base + 650, { turn: 1, step: 2 }),
+    patch(base + 700, [160, 2000, 80, 10]),
+    step('step/end', base + 800, 1, 2),
+    step('step/start', base + 900, 1, 3),
+    row('assistant/message', base + 950, { turn: 1, step: 3 }),
+    step('step/end', base + 1000, 1, 3),
+    patch(base + 1100, [190, 2500, 100, 12]),
+  ]
+  await writeStepLog(firstRows)
+  await writeSession(env4.cacheDir, 'session-steps.json', {
+    dshSessionId: 'session-steps', threadId: 'thread-steps', model: 'deepseek-flash',
+    input: 190, cacheRead: 2500, output: 100, reasoning: 12,
+    last: { inputTokens: 10, cacheReadTokens: 2500, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 3, totalTokens: 2540 },
+  })
+  const b5 = makeBridge(env4)
+  const res5 = await b5.runOnce()
+  const st5 = await readJson(b5.statePath)
+  const entry5 = st5.sessions['session-steps.json']
+  const sKeys = Object.keys(entry5.steps || {}).sort()
+  check('steps: bridge stores one entry per turn/step', sKeys.length === 3 && sKeys.includes('1:1') && sKeys.includes('1:2') && sKeys.includes('1:3'), JSON.stringify(sKeys))
+  check('steps: stored step tokens and model', entry5.steps['1:1'].tokens.input === 100 && entry5.steps['1:2'].tokens.input === 60 && entry5.steps['1:3'].tokens.output === 20 && entry5.steps['1:3'].model === 'deepseek-flash' && entry5.steps['1:2'].calls === 1, JSON.stringify(entry5.steps))
+  check('steps: bridge prices every step in USD', entry5.steps['1:1'].costUsd > 0 && entry5.steps['1:2'].costUsd > 0 && entry5.steps['1:3'].costUsd > 0 && entry5.steps['1:1'].unpriced === false, JSON.stringify(entry5.steps))
+  const entry5Cost = Object.values(entry5.days || {}).reduce((n, d) => n + d.costUsd, 0)
+  check('steps: step cost equals session cost', Math.abs(Object.values(entry5.steps).reduce((n, s) => n + s.costUsd, 0) - entry5Cost) < 1e-9, JSON.stringify({ steps: Object.values(entry5.steps).reduce((n, s) => n + s.costUsd, 0), session: entry5Cost }))
+  check('steps: sessionUsage exposes steps sorted by turn/step', Array.isArray(b5.sessionUsage('session-steps').steps) && b5.sessionUsage('session-steps').steps.length === 3 && b5.sessionUsage('session-steps').steps[0].step === 1 && b5.sessionUsage('session-steps').steps[2].step === 3, JSON.stringify(b5.sessionUsage('session-steps').steps))
+  await b5.runOnce()
+  const st5b = await readJson(b5.statePath)
+  check('steps: second sync is idempotent', Object.keys(st5b.sessions['session-steps.json'].steps).length === 3 && st5b.sessions['session-steps.json'].steps['1:1'].calls === 1, JSON.stringify(st5b.sessions['session-steps.json'].steps))
+  const res5Mode = res5.pricingMode === 'cost-meter' || res5.pricingMode === 'bundled'
+  check('steps: runOnce reports pricing mode', res5Mode, JSON.stringify({ mode: res5.pricingMode }))
+  // new step appended to the log and projection
+  const extraRows = firstRows.concat([
+    step('step/start', base + 1200, 1, 4),
+    row('assistant/message', base + 1250, { turn: 1, step: 4 }),
+    patch(base + 1300, [200, 2600, 110, 13]),
+    step('step/end', base + 1400, 1, 4),
+  ])
+  await writeStepLog(extraRows)
+  await new Promise((r) => setTimeout(r, 20))
+  await writeSession(env4.cacheDir, 'session-steps.json', {
+    dshSessionId: 'session-steps', threadId: 'thread-steps', model: 'deepseek-flash',
+    input: 200, cacheRead: 2600, output: 110, reasoning: 13,
+    last: { inputTokens: 10, cacheReadTokens: 2600, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 3, totalTokens: 2640 },
+  })
+  await b5.runOnce()
+  const st5c = await readJson(b5.statePath)
+  const entry5c = st5c.sessions['session-steps.json']
+  check('steps: appended step is added without re-billing earlier steps', Object.keys(entry5c.steps).length === 4 && entry5c.steps['1:4'].tokens.input === 10 && entry5c.steps['1:4'].tokens.cacheRead === 100 && entry5c.steps['1:4'].tokens.output === 10 && entry5c.steps['1:1'].tokens.input === 100, JSON.stringify(entry5c.steps))
+
+  // bridge must also work when no cost-meter ledger/module is available
+  const env5 = await makeRoot('fallback')
+  const writeFallbackLog = async () => {
+    const dir = path.join(env5.root, 'sessions', '--D-deepseek-test--', 'session-fallback')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from([
+      JSON.stringify({ type: 'session', id: 'session-fallback', isSeeded: false, createdAt: base - 1000 }),
+      step('step/start', base, 1, 1),
+      row('assistant/message', base + 50, { turn: 1, step: 1 }),
+      patch(base + 120, [160, 2000, 80, 10]),
+      step('step/end', base + 130, 1, 1),
+    ].join('\n') + '\n', 'utf8')))
+  }
+  await writeFallbackLog()
+  await writeSession(env5.cacheDir, 'session-fallback.json', {
+    dshSessionId: 'session-fallback', threadId: 'thread-steps', model: 'deepseek-flash',
+    input: 160, cacheRead: 2000, output: 80, reasoning: 10,
+  })
+  const b6 = new CodexCostBridge({
+    dshHome: env5.root, cacheDir: env5.cacheDir, ledgerPath: env5.ledgerPath,
+    snapshotPath: env5.snapshotPath, costMeterDir: null, importExisting: true,
+    intervalMs: 60000, heartbeatMs: 60000, logger: silent,
+  })
+  const res6 = await b6.runOnce()
+  const st6 = await readJson(b6.statePath)
+  const snap6 = await readJson(env5.snapshotPath)
+  const entry6 = st6.sessions['session-fallback.json']
+  const snap6Days = snap6.sources && snap6.sources[0] && snap6.sources[0].days
+  check('steps: bundled pricing works without cost-meter', res6.pricingMode === 'bundled' && Object.values(snap6Days || {}).some((d) => d.costUsd > 0), JSON.stringify({ mode: res6.pricingMode, days: snap6Days }))
+  check('steps: fallback-priced step exists', entry6 && entry6.steps && entry6.steps['1:1'] && entry6.steps['1:1'].costUsd > 0 && entry6.steps['1:1'].unpriced === false, JSON.stringify(entry6 && entry6.steps))
+  const b7 = new CodexCostBridge({
+    dshHome: env5.root, cacheDir: env5.cacheDir, ledgerPath: env5.ledgerPath,
+    snapshotPath: env5.snapshotPath, costMeterDir: null, importExisting: true,
+    intervalMs: 60000, heartbeatMs: 60000, logger: silent,
+  })
+  await b7.runOnce()
+  const st7 = await readJson(b7.statePath)
+  check('steps: bundled mode rewrite stays idempotent', st7.sessions['session-fallback.json'].steps['1:1'].calls === 1 && st7.days[Object.keys(st7.days)[0]].calls === 1, JSON.stringify(st7.days))
+}
+
 /* ---------- 4. client bundle + manifest wiring (static) ---------- */
 {
   const pkg = JSON.parse(await fs.readFile(path.join(pluginRoot, 'package.json'), 'utf8'))
   const client = await fs.readFile(path.join(pluginRoot, 'client.js'), 'utf8')
   const patch = await fs.readFile(path.join(pluginRoot, 'cordis.patch.yml'), 'utf8')
-  check('manifest: version 1.3.0', pkg.version === '1.3.0')
+  check('manifest: version 1.4.0', pkg.version === '1.4.0')
   check('manifest: renamed package and bundle entry', pkg.name === 'dsh-codexserver-cost-bridge' && patch.includes("id: dsh-codexserver-cost-bridge") && patch.includes("name: 'dsh-codexserver-cost-bridge'"))
   check('manifest: client export + files entry', pkg.exports['./client'] === './client.js' && pkg.files.includes('client.js'))
   check('manifest: dsh.client web + conversation ui inject', pkg.dsh && pkg.dsh.client && pkg.dsh.client.platform === 'web' && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'))
